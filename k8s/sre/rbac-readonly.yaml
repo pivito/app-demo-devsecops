@@ -1,0 +1,58 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sre-evidence-reader
+  namespace: sre-lab
+  labels:
+    app.kubernetes.io/part-of: sre-shadow-agent
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sre-evidence-reader
+  namespace: sre-lab
+rules:
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - statefulsets
+    verbs:
+      - get
+      - list
+
+  - apiGroups: [""]
+    resources:
+      - pods
+      - services
+      - events
+    verbs:
+      - get
+      - list
+
+  - apiGroups: [""]
+    resources:
+      - pods/log
+    verbs:
+      - get
+
+  - apiGroups: ["discovery.k8s.io"]
+    resources:
+      - endpointslices
+    verbs:
+      - get
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sre-evidence-reader
+  namespace: sre-lab
+subjects:
+  - kind: ServiceAccount
+    name: sre-evidence-reader
+    namespace: sre-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sre-evidence-reader

@@ -6,9 +6,11 @@ BASE_URL="${BASE_URL:-http://127.0.0.1:18080}"
 MODE="${1:-}"
 ARTIFACT_DIR="${ARTIFACT_DIR:-sre-artifacts}"
 
+umask 077
+
 mkdir -p "$ARTIFACT_DIR"
 
-BASELINE="$ARTIFACT_DIR/baseline.json"
+REFERENCE="$ARTIFACT_DIR/reference-item.json"
 BODY=$(mktemp)
 
 trap 'rm -f "$BODY"' EXIT
@@ -17,6 +19,8 @@ request() {
   local method="$1"
   local path="$2"
   local payload="${3:-}"
+
+  : > "$BODY"
 
   local args=(
     --silent
@@ -35,13 +39,23 @@ request() {
     )
   fi
 
-  HTTP_CODE=$(curl "${args[@]}" \
-    "${BASE_URL}${path}") || HTTP_CODE="000"
+  if ! HTTP_CODE=$(curl "${args[@]}" \
+    "${BASE_URL}${path}"); then
+    HTTP_CODE="000"
+    : > "$BODY"
+  fi
 }
 
 case "$MODE" in
 
   seed)
+
+    if [[ -e "$REFERENCE" ]]; then
+      echo "ERROR: Ya existe un registro de referencia"
+      echo "Utiliza otro ARTIFACT_DIR para una nueva prueba"
+      exit 2
+    fi
+
     NAME="sre-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 
     PAYLOAD=$(jq -nc \
@@ -57,32 +71,36 @@ case "$MODE" in
 
     jq -e --arg name "$NAME" '
       (.id | type == "number") and
+      .id > 0 and
       .name == $name and
       .quantity == 42
     ' "$BODY" >/dev/null
 
-    cp "$BODY" "$BASELINE"
+    cp "$BODY" "$REFERENCE"
 
     echo "Registro de referencia creado"
-    cat "$BASELINE"
+    cat "$REFERENCE"
     echo
     ;;
 
   baseline|incident|recovery)
 
-    if [[ ! -s "$BASELINE" ]]; then
-      echo "ERROR: No existe baseline.json"
+    if [[ ! -s "$REFERENCE" ]]; then
+      echo "ERROR: No existe reference-item.json"
       exit 2
     fi
 
-    ITEM_ID=$(jq -er '.id' "$BASELINE")
+    ITEM_ID=$(jq -er '
+      .id |
+      select(type == "number" and . > 0 and . == floor)
+    ' "$REFERENCE")
 
     request GET "/api/items/${ITEM_ID}"
 
     MATCH=false
 
     if [[ "$HTTP_CODE" == "200" ]] &&
-      jq -e --slurpfile expected "$BASELINE" \
+      jq -e --slurpfile expected "$REFERENCE" \
         '. == $expected[0]' "$BODY" >/dev/null 2>&1; then
       MATCH=true
     fi
@@ -110,13 +128,17 @@ case "$MODE" in
     cat "$ARTIFACT_DIR/${MODE}.json"
 
     if [[ "$MODE" == "incident" ]]; then
+
       [[ "$HTTP_CODE" == "503" ]] &&
         jq -e '
           .error == "DATABASE_OPERATION_FAILED" and
           .dependency == "postgresql"
         ' "$BODY" >/dev/null
+
     else
+
       [[ "$HTTP_CODE" == "200" && "$MATCH" == "true" ]]
+
     fi
     ;;
 
