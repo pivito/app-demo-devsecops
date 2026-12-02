@@ -7,3 +7,5 @@ trivy-report.json
 
 # Security reports
 trivy-report.json
+
+/sre-artifacts/

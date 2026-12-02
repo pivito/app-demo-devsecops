@@ -1,0 +1,121 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app-sre
+  namespace: sre-lab
+  labels:
+    app: app-sre
+    app.kubernetes.io/part-of: sre-shadow-agent
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: app-sre
+  template:
+    metadata:
+      labels:
+        app: app-sre
+        app.kubernetes.io/part-of: sre-shadow-agent
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 20
+
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: app
+          image: app-demo:sre-83547ae
+          imagePullPolicy: Never
+
+          ports:
+            - name: http
+              containerPort: 3000
+
+          env:
+            - name: APP_ENV
+              value: sre-lab
+
+            - name: LOG_LEVEL
+              value: info
+
+            - name: ENABLE_DATABASE
+              value: "true"
+
+            - name: ENABLE_TEST_ENDPOINTS
+              value: "false"
+
+            - name: PGHOST
+              value: postgres.sre-lab.svc.cluster.local
+
+            - name: PGPORT
+              value: "5432"
+
+            - name: PGDATABASE
+              value: sre_inventory
+
+            - name: PGUSER
+              value: sre_app
+
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-app
+                  key: password
+
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 3
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app-sre
+  namespace: sre-lab
+  labels:
+    app: app-sre
+spec:
+  type: ClusterIP
+  selector:
+    app: app-sre
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
