@@ -9,3 +9,5 @@ resources:
   - app.yaml
   - rbac-readonly.yaml
   - rbac-operator.yaml
+  - rbac-lock.yaml
+  - rbac-recovery-journal.yaml

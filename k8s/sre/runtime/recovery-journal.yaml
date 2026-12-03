@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sre-recovery-journal
+  namespace: sre-lab
+  labels:
+    app.kubernetes.io/part-of: sre-shadow-agent
+data:
+  journal.json: |
+    {
+      "schema_version": "1.0",
+      "phase": "IDLE",
+      "run_id": null,
+      "owner": null,
+      "lease_uid": null,
+      "lease_transition": null,
+      "scenario": null,
+      "original_state": null,
+      "reference_item": null,
+      "updated_at": null,
+      "recovery_verified": false
+    }

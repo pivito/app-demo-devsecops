@@ -1,0 +1,24 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sre-recovery-journal
+  namespace: sre-lab
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["sre-recovery-journal"]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sre-recovery-journal
+  namespace: sre-lab
+subjects:
+  - kind: ServiceAccount
+    name: sre-experiment-operator
+    namespace: sre-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sre-recovery-journal
