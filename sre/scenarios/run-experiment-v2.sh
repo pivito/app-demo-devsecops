@@ -32,13 +32,31 @@ case "$SCENARIO" in
     ;;
 esac
 
-RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(cat /proc/sys/kernel/random/uuid)"
+RUN_ID="${SRE_RUN_ID:-}"
+
+if [[ -z "$RUN_ID" ]]; then
+  RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(cat /proc/sys/kernel/random/uuid)"
+fi
+
+if [[ ! "$RUN_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$ ]]; then
+  echo "ERROR: RUN_ID invalido"
+  exit 2
+fi
+
 OWNER="sre-$RUN_ID"
 
 export ARTIFACT_DIR="$ROOT/sre-artifacts/experiments/$RUN_ID"
 export BASE_URL="http://127.0.0.1:$PORT"
 
-mkdir -p "$ARTIFACT_DIR"
+mkdir -p "$ROOT/sre-artifacts/experiments"
+
+if ! mkdir -- "$ARTIFACT_DIR"; then
+  echo "ERROR: Directorio de ejecucion existente o inaccesible"
+  exit 1
+fi
+
+echo "RUN_ID=$RUN_ID"
+echo "ARTIFACT_DIR=$ARTIFACT_DIR"
 
 TMP_DIR=$(mktemp -d)
 
