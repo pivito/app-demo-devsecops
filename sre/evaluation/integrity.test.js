@@ -8,10 +8,9 @@ const path = require('node:path');
 
 const { evaluate } = require('./evaluate');
 
-const source = path.resolve(
-  process.env.BENCHMARK_FIXTURE ||
-  'sre-artifacts/benchmarks/v2/20261202T094807Z-457692'
-);
+const {
+  createFixture
+} = require('./fixtures/configuration-error');
 
 const scenario = 'configuration-error';
 
@@ -28,9 +27,7 @@ function fixture(t) {
     });
   });
 
-  fs.cpSync(source, directory, {
-    recursive: true
-  });
+  createFixture(directory);
 
   return directory;
 }
@@ -61,7 +58,7 @@ function assertFailed(result, id) {
   );
 }
 
-test('Accept original experiment', t => {
+test('Accept valid synthetic experiment', t => {
 
   const directory = fixture(t);
 
