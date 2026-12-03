@@ -1,0 +1,360 @@
+pipeline {
+
+    agent any
+
+    tools {
+        nodejs 'NodeJS-22'
+    }
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+
+        buildDiscarder(logRotator(
+            numToKeepStr: '30',
+            artifactNumToKeepStr: '20'
+        ))
+    }
+
+    parameters {
+
+        choice(
+            name: 'SCENARIO',
+            choices: [
+                'configuration-error',
+                'postgres-unavailable',
+                'insufficient-evidence'
+            ],
+            description: 'Escenario controlado de Chaos Engineering'
+        )
+
+        booleanParam(
+            name: 'CONFIRM_EXPERIMENT',
+            defaultValue: false,
+            description: 'Autorizar la inyeccion de una incidencia en sre-lab'
+        )
+    }
+
+    environment {
+        OLLAMA_URL = 'http://172.19.0.1:11435'
+        OLLAMA_MODEL = 'qwen2.5:7b'
+        SRE_TEST_PORT = '18084'
+    }
+
+    stages {
+
+        stage('Checkout') {
+
+            steps {
+
+                deleteDir()
+
+                checkout scm
+
+                script {
+
+                    if (!params.CONFIRM_EXPERIMENT) {
+                        error('Debes autorizar explicitamente el experimento')
+                    }
+
+                    env.SRE_RUN_ID = sh(
+                        script: '''
+                            printf '%s-%s' \
+                                "$(date -u +%Y%m%dT%H%M%SZ)" \
+                                "$(cat /proc/sys/kernel/random/uuid)"
+                        ''',
+                        returnStdout: true
+                    ).trim()
+
+                    env.SRE_ARTIFACT_PATH =
+                        "sre-artifacts/experiments/${env.SRE_RUN_ID}"
+
+                    currentBuild.displayName =
+                        "#${env.BUILD_NUMBER} ${params.SCENARIO}"
+
+                    currentBuild.description =
+                        "SRE RUN: ${env.SRE_RUN_ID}"
+                }
+
+                sh '''
+                    git log -1 --oneline
+
+                    echo "RUN_ID=$SRE_RUN_ID"
+                    echo "SCENARIO=$SCENARIO"
+                    echo "ARTIFACT_PATH=$SRE_ARTIFACT_PATH"
+                '''
+            }
+        }
+
+        stage('Preflight') {
+
+            steps {
+
+                sh '''#!/usr/bin/env bash
+set -Eeuo pipefail
+
+echo "========== TOOLCHAIN =========="
+
+node --version
+npm --version
+kubectl version --client
+jq --version
+
+command -v curl
+command -v ss
+command -v bash
+
+echo "========== PORT VALIDATION =========="
+
+if ss -H -ltn "sport = :$SRE_TEST_PORT" | grep -q .; then
+    echo "ERROR: Puerto de experimentacion ocupado"
+    exit 1
+fi
+
+echo "========== SCRIPT VALIDATION =========="
+
+bash -n sre/scenarios/run-experiment-v2.sh
+bash -n sre/scenarios/run-diagnosis.sh
+bash -n sre/lock/heartbeat.sh
+bash -n sre/lib/port-forward.sh
+
+echo "========== OLLAMA VALIDATION =========="
+
+curl -fsS \
+    --connect-timeout 5 \
+    --max-time 15 \
+    "$OLLAMA_URL/api/tags" |
+    jq -e --arg model "$OLLAMA_MODEL" '
+        any(.models[]; .name == $model)
+    '
+
+echo "PASS: Preflight completed"
+'''
+            }
+        }
+
+        stage('Regression Tests') {
+
+            steps {
+
+                sh '''#!/usr/bin/env bash
+set -Eeuo pipefail
+
+npm ci
+
+npm test
+
+echo "PASS: Regression tests completed"
+'''
+            }
+        }
+
+        stage('Kubernetes Credentials') {
+
+            steps {
+
+                withCredentials([
+                    file(
+                        credentialsId: 'kubeconfig-sre-operator',
+                        variable: 'SRE_OPERATOR_KUBECONFIG'
+                    ),
+                    file(
+                        credentialsId: 'kubeconfig-sre-reader',
+                        variable: 'SRE_KUBECONFIG'
+                    )
+                ]) {
+
+                    sh '''#!/usr/bin/env bash
+set -Eeuo pipefail
+set +x
+
+unset KUBECONFIG
+
+echo "========== OPERATOR IDENTITY =========="
+
+kubectl --kubeconfig "$SRE_OPERATOR_KUBECONFIG" \
+    --request-timeout=10s \
+    auth whoami -o json |
+    jq -e '
+        .status.userInfo.username ==
+        "system:serviceaccount:sre-lab:sre-experiment-operator"
+    '
+
+echo "========== READER IDENTITY =========="
+
+kubectl --kubeconfig "$SRE_KUBECONFIG" \
+    --request-timeout=10s \
+    auth whoami -o json |
+    jq -e '
+        .status.userInfo.username ==
+        "system:serviceaccount:sre-lab:sre-evidence-reader"
+    '
+
+echo "========== DISTRIBUTED LOCK =========="
+
+node sre/lock/lease.js status |
+    jq -e '.state == "FREE"'
+
+echo "========== RECOVERY JOURNAL =========="
+
+./sre/recovery/assert-journal-idle.sh
+
+echo "PASS: Kubernetes credentials and runtime verified"
+'''
+                }
+            }
+        }
+
+        stage('Chaos Experiment and Recovery') {
+
+            steps {
+
+                withCredentials([
+                    file(
+                        credentialsId: 'kubeconfig-sre-operator',
+                        variable: 'SRE_OPERATOR_KUBECONFIG'
+                    ),
+                    file(
+                        credentialsId: 'kubeconfig-sre-reader',
+                        variable: 'SRE_KUBECONFIG'
+                    )
+                ]) {
+
+                    sh '''#!/usr/bin/env bash
+set -Eeuo pipefail
+set +x
+
+unset KUBECONFIG
+
+echo "========== CHAOS EXPERIMENT =========="
+
+echo "RUN_ID=$SRE_RUN_ID"
+echo "SCENARIO=$SCENARIO"
+
+./sre/scenarios/run-experiment-v2.sh "$SCENARIO"
+
+echo "========== INFRASTRUCTURE RESULT =========="
+
+jq -e \
+    --arg run "$SRE_RUN_ID" \
+    --arg scenario "$SCENARIO" '
+        .run_id == $run
+        and .scenario == $scenario
+        and .recovery == "passed"
+        and .exit_code == 0
+    ' "$SRE_ARTIFACT_PATH/experiment-result.json"
+
+jq -e '
+    .http_status == 200
+    and .matches_baseline == true
+' "$SRE_ARTIFACT_PATH/recovery.json"
+
+jq -e '.state == "FREE"' \
+    "$SRE_ARTIFACT_PATH/lease-released.json"
+
+jq -e '.phase == "IDLE"' \
+    "$SRE_ARTIFACT_PATH/journal-reset.json"
+
+echo "PASS: Deterministic recovery verified"
+'''
+                }
+            }
+        }
+
+        stage('AI Shadow Diagnosis') {
+
+            steps {
+
+                timeout(time: 10, unit: 'MINUTES') {
+
+                    sh '''#!/usr/bin/env bash
+set -Eeuo pipefail
+set +x
+
+unset KUBECONFIG
+unset SRE_KUBECONFIG
+unset SRE_OPERATOR_KUBECONFIG
+
+echo "========== SHADOW DIAGNOSIS =========="
+
+echo "MODEL=$OLLAMA_MODEL"
+
+./sre/scenarios/run-diagnosis.sh \
+    "$WORKSPACE/$SRE_ARTIFACT_PATH" \
+    "$SCENARIO"
+
+echo "PASS: Shadow diagnosis completed"
+'''
+                }
+            }
+        }
+
+        stage('Quality Gate') {
+
+            steps {
+
+                sh '''#!/usr/bin/env bash
+set -Eeuo pipefail
+
+echo "========== EVALUATION =========="
+
+jq . "$SRE_ARTIFACT_PATH/evaluation.json"
+
+jq -e '
+    .passed == true
+    and .guarded_classification_pass == true
+    and .execution_authorized == false
+' "$SRE_ARTIFACT_PATH/evaluation.json"
+
+echo "========== RECOVERY VALIDATION =========="
+
+jq -e '
+    .recovery == "passed"
+    and .exit_code == 0
+' "$SRE_ARTIFACT_PATH/experiment-result.json"
+
+echo "PASS: SRE quality gate"
+'''
+            }
+        }
+    }
+
+    post {
+
+        always {
+
+            script {
+
+                if (env.SRE_ARTIFACT_PATH) {
+
+                    archiveArtifacts(
+                        artifacts:
+                            "${env.SRE_ARTIFACT_PATH}/*.json," +
+                            "${env.SRE_ARTIFACT_PATH}/*.log",
+                        allowEmptyArchive: true,
+                        fingerprint: true,
+                        onlyIfSuccessful: false
+                    )
+
+                    echo "SRE_RUN_ID=${env.SRE_RUN_ID}"
+                    echo "ARTIFACTS=${env.SRE_ARTIFACT_PATH}"
+                }
+            }
+        }
+
+        success {
+            echo 'SUCCESS: SRE experiment, recovery and evaluation passed'
+        }
+
+        failure {
+            echo 'FAILURE: Review console and archived evidence'
+            echo 'If recovery is pending, do not launch another experiment'
+        }
+
+        aborted {
+            echo 'ABORTED: Verify Lease, Recovery Journal and infrastructure'
+            echo 'Do not assume the experiment was automatically restored'
+        }
+    }
+}
