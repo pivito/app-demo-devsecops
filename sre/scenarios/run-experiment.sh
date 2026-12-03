@@ -86,8 +86,7 @@ start_forward() {
       return 1
     fi
 
-    if tail -n 10 "$ARTIFACT_DIR/port-forward.log" | grep -q "Forwarding from 127.0.0.1:$PORT" \
-      /dev/stdin &&
+    if tail -n 10 "$ARTIFACT_DIR/port-forward.log" | grep -Fq "Forwarding from 127.0.0.1:$PORT" &&
       curl -fsS --max-time 2 \
         "$BASE_URL/health" >/dev/null 2>&1; then
       return 0
@@ -350,22 +349,28 @@ env \
   OLLAMA_MODEL="${OLLAMA_MODEL:-qwen2.5:7b}" \
   node sre/agent/diagnose.js
 
-echo "=== EVALUACION PRELIMINAR ==="
+echo "=== EVIDENCE GUARDRAILS ==="
 
-ACTUAL=$(
-  jq -er '.diagnosis.category' \
-    "$ARTIFACT_DIR/diagnosis.json"
-)
+env -u SRE_KUBECONFIG -u KUBECONFIG \
+  node sre/guardrails/evaluate.js
 
-echo "Esperado: $EXPECTED"
-echo "Obtenido: $ACTUAL"
+echo "=== EVALUACION INDEPENDIENTE ==="
 
-jq -e '.valid == true' \
-  "$ARTIFACT_DIR/diagnosis-validation.json" >/dev/null
+env -u SRE_KUBECONFIG -u KUBECONFIG \
+  node sre/evaluation/evaluate.js "$SCENARIO"
 
-jq -e '.diagnosis.execution_authorized == false' \
-  "$ARTIFACT_DIR/diagnosis.json" >/dev/null
+echo "=== RESULTADO FINAL ==="
 
-[[ "$ACTUAL" == "$EXPECTED" ]]
+jq '{
+  scenario,
+  expected_category,
+  original_category,
+  effective_category,
+  guardrail_decision,
+  raw_classification_pass,
+  guarded_classification_pass,
+  passed,
+  execution_authorized
+}' "$ARTIFACT_DIR/evaluation.json"
 
 echo "Experimento completado correctamente"
